@@ -21,10 +21,10 @@ impl App {
 
         let window = Self::window();
 
-        let connection_label = Self::connection_label(&window);
-        let phase_label = Self::phase_label(&window);
+        let connection_label = Self::connection_label(&window, (12, 12));
+        let phase_label = Self::phase_label(&window, (12, 36));
 
-        let checkbox = Self::checkbox(&window, config.lock().unwrap().auto_accept);
+        let checkbox = Self::checkbox(&window, (12, 60), config.lock().unwrap().auto_accept);
 
         let notice = Self::notice(&window);
         let sender = notice.sender();
@@ -90,35 +90,35 @@ impl App {
         window
     }
 
-    fn connection_label(window: &Window) -> Label {
+    fn connection_label(window: &Window, pos: (i32, i32)) -> Label {
         let mut label = Label::default();
         Label::builder()
             .text("Disconnected")
-            .position((12, 12))
-            .size((120, 20))
+            .position(pos)
+            .size((200, 20))
             .parent(window)
             .build(&mut label)
             .unwrap();
         label
     }
 
-    fn phase_label(window: &Window) -> Label {
+    fn phase_label(window: &Window, pos: (i32, i32)) -> Label {
         let mut label = Label::default();
         Label::builder()
             .text("Phase: -")
-            .position((12, 36))
-            .size((120, 20))
+            .position(pos)
+            .size((200, 20))
             .parent(window)
             .build(&mut label)
             .unwrap();
         label
     }
 
-    fn checkbox(window: &Window, toggle: bool) -> CheckBox {
+    fn checkbox(window: &Window, pos: (i32, i32), toggle: bool) -> CheckBox {
         let mut checkbox = CheckBox::default();
         CheckBox::builder()
             .text("Enabled")
-            .position((12, 60))
+            .position(pos)
             .check_state(if toggle {
                 CheckBoxState::Checked
             } else {
