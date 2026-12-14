@@ -18,24 +18,29 @@ pub struct LCU {
 }
 
 impl LCU {
-pub fn new(port: u16, password: String) -> Option<Self> {
-    // HTTP用
-    let http_cert = reqwest::Certificate::from_pem(RIOT_CERT).ok()?;
-    let client = reqwest::blocking::Client::builder()
-        .add_root_certificate(http_cert)
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .ok()?;
+    pub fn new(port: u16, password: String) -> Option<Self> {
+        // HTTP用
+        let http_cert = reqwest::Certificate::from_pem(RIOT_CERT).ok()?;
+        let client = reqwest::blocking::Client::builder()
+            .add_root_certificate(http_cert)
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+            .ok()?;
 
-    // WebSocket用
-    let ws_cert = native_tls::Certificate::from_pem(RIOT_CERT).ok()?;
-    let tls = native_tls::TlsConnector::builder()
-        .add_root_certificate(ws_cert)
-        .build()
-        .ok()?;
+        // WebSocket用
+        let ws_cert = native_tls::Certificate::from_pem(RIOT_CERT).ok()?;
+        let tls = native_tls::TlsConnector::builder()
+            .add_root_certificate(ws_cert)
+            .build()
+            .ok()?;
 
-    Some(Self { port, password, client, tls })
-}
+        Some(Self {
+            port,
+            password,
+            client,
+            tls,
+        })
+    }
 
     pub fn find_client(system: &mut System) -> Option<(u16, String)> {
         system.refresh_processes_specifics(

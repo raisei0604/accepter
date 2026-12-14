@@ -1,111 +1,138 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use std::thread;
 use std::time::Duration;
 
+use nwg::NoticeSender;
 use sysinfo::System;
 use tungstenite::Message;
 
 use crate::{
+    config::SharedConfig,
     lcu::LCU,
     status::{SharedStatus, Status},
 };
 
 const ACCEPT_DELAY: Duration = Duration::from_millis(2000);
+const SUBSCRIBE: &str = r#"[5, "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase"]"#;
+const READY_CHECK: Option<&str> = Some("ReadyCheck");
 
-pub fn start(status: SharedStatus, auto_accept: Arc<AtomicBool>) {
-    thread::spawn(move || run(status, auto_accept));
+pub struct Watcher {
+    config: SharedConfig,
+    status: SharedStatus,
+    sender: NoticeSender,
 }
 
-fn run(status: SharedStatus, auto_accept: Arc<AtomicBool>) {
-    let mut system = System::new().expect("Failed to create system object");
-
-    loop {
-        let Some((port, password)) = LCU::find_client(&mut system) else {
-            set_status(&status, false, None);
-            thread::sleep(Duration::from_secs(5));
-            continue;
+impl Watcher {
+    pub fn start(config: SharedConfig, status: SharedStatus, sender: NoticeSender) {
+        let watcher = Self {
+            config,
+            status,
+            sender,
         };
+        thread::spawn(move || watcher.run());
+    }
 
-        let Some(lcu) = LCU::new(port, password) else {
-            thread::sleep(Duration::from_secs(5));
-            continue;
-        };
-
-        let Some(mut socket) = lcu.open_websocket() else {
-            thread::sleep(Duration::from_secs(5));
-            continue;
-        };
-
-        let subscribe = r#"[5, "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase"]"#;
-        if socket.send(Message::text(subscribe)).is_err() {
-            thread::sleep(Duration::from_secs(5));
-            continue;
-        }
-
-        let phase = lcu.get_phase();
-        on_phase(&lcu, &status, &auto_accept, phase);
+    fn run(&self) {
+        let mut system = System::new().expect("Failed to create system object");
 
         loop {
-            match socket.read() {
-                Ok(Message::Text(text)) => {
-                    if let Some(phase) = LCU::parse_phase(text.as_str()) {
-                        on_phase(&lcu, &status, &auto_accept, Some(phase));
+            let Some((port, password)) = LCU::find_client(&mut system) else {
+                self.set_status(false, None);
+                Self::sleep();
+                continue;
+            };
+
+            let Some(lcu) = LCU::new(port, password) else {
+                Self::sleep();
+                continue;
+            };
+
+            let Some(mut socket) = lcu.open_websocket() else {
+                Self::sleep();
+                continue;
+            };
+
+            if socket.send(Message::text(SUBSCRIBE)).is_err() {
+                Self::sleep();
+                continue;
+            }
+
+            let phase = lcu.get_phase();
+            self.on_phase(&lcu, phase);
+
+            loop {
+                match socket.read() {
+                    Ok(Message::Text(text)) => {
+                        if let Some(phase) = LCU::parse_phase(text.as_str()) {
+                            self.on_phase(&lcu, Some(phase));
+                        }
                     }
+                    Ok(_) => {}
+                    Err(_) => break,
                 }
-                Ok(_) => {}
-                Err(_) => break,
+            }
+
+            self.set_status(false, None);
+        }
+    }
+
+    fn sleep() {
+        thread::sleep(Duration::from_secs(5));
+    }
+
+    fn on_phase(&self, lcu: &LCU, phase: Option<String>) {
+        println!("phase: {phase:?}");
+
+        let is_ready_check = phase.as_deref() == READY_CHECK;
+        self.set_status(true, phase);
+
+        if is_ready_check && self.config.lock().unwrap().auto_accept {
+            self.try_accept(lcu);
+        }
+    }
+
+    fn set_status(&self, connected: bool, phase: Option<String>) {
+        let new_status = Status { connected, phase };
+
+        {
+            let mut current = self.status.lock().unwrap();
+            if *current == new_status {
+                return;
+            } else {
+                *current = new_status;
             }
         }
 
-        set_status(&status, false, None);
-    }
-}
-
-fn on_phase(lcu: &LCU, status: &SharedStatus, auto_accept: &AtomicBool, phase: Option<String>) {
-    println!("phase: {phase:?}");
-
-    let is_ready_check = phase.as_deref() == Some("ReadyCheck");
-    set_status(status, true, phase);
-
-    if is_ready_check && auto_accept.load(Ordering::Relaxed) {
-        try_accept(lcu, auto_accept);
-    }
-}
-
-fn set_status(status: &SharedStatus, connected: bool, phase: Option<String>) {
-    *status.lock().unwrap() = Status { connected, phase };
-}
-
-fn try_accept(lcu: &LCU, auto_accept: &AtomicBool) {
-    thread::sleep(ACCEPT_DELAY);
-
-    if !auto_accept.load(Ordering::Relaxed) {
-        return;
+        self.sender.notice();
     }
 
-    let Some(ready_check) = lcu.get_ready_check() else {
-        return;
-    };
+    fn try_accept(&self, lcu: &LCU) {
+        thread::sleep(ACCEPT_DELAY);
 
-    if ready_check["state"].as_str() != Some("InProgress") {
-        // キャンセルされてたら
-        return;
-    }
+        if !self.config.lock().unwrap().auto_accept {
+            return;
+        };
 
-    if matches!(
-        ready_check["playerResponse"].as_str(),
-        Some("Accepted" | "Declined")
-    ) {
-        // 承諾済のとき
-        return;
-    }
+        let Some(ready_check) = lcu.get_ready_check() else {
+            return;
+        };
 
-    if lcu.accept() {
-        // 成功
-    } else {
-        // 失敗
+        if ready_check["state"].as_str() != Some("InProgress") {
+            // キャンセルされてたら
+            return;
+        }
+
+        if matches!(
+            ready_check["playerResponse"].as_str(),
+            Some("Accepted" | "Declined")
+        ) {
+            // 承諾済のとき
+            return;
+        }
+
+        if lcu.accept() {
+            // 成功
+        } else {
+            // 失敗
+        }
     }
 }

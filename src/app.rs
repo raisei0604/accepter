@@ -1,88 +1,138 @@
-use crate::{config::Config, status::SharedStatus};
+use std::sync::Arc;
 
-use eframe::egui;
+use crate::{config::SharedConfig, status::SharedStatus, watcher::Watcher};
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use nwg::Event as E;
+use nwg::{CheckBox, CheckBoxState, Font, Label, Notice, Window};
 
+#[derive(Default)]
 pub struct App {
-    config: Config,
-    status: SharedStatus,
-    auto_accept: Arc<AtomicBool>,
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.title_bar(ui);
-
-            ui.separator();
-
-            self.connection_status(ui);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
-
-            if ui
-                .checkbox(&mut self.config.auto_accept, "Enabled")
-                .changed()
-            {
-                self.on_toggle()
-            }
-        });
-    }
+    // config: SharedConfig,
+    // status: SharedStatus,
 }
 
 impl App {
-    pub fn new(config: Config, status: SharedStatus, auto_accept: Arc<AtomicBool>) -> Self {
-        Self {
-            config,
-            status,
-            auto_accept,
-        }
-    }
+    pub fn build(config: SharedConfig, status: SharedStatus) {
+        nwg::init().expect("Failed to init Native Windows GUI");
 
-    fn title_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Auto Accepter");
+        let mut data = include_bytes!("../Ubuntu-Light.ttf").to_vec();
+        let mem_font = Font::add_memory_font(&mut data).expect("Failed to load font");
+        Self::set_font(20, "Ubuntu Light");
 
-            let bg = ui.interact(
-                ui.max_rect(),
-                ui.scope_id().with("drag"),
-                egui::Sense::drag(),
-            );
-            if bg.drag_started() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
+        let window = Self::window();
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("×").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        let connection_label = Self::connection_label(&window);
+        let phase_label = Self::phase_label(&window);
+
+        let checkbox = Self::checkbox(&window, config.lock().unwrap().auto_accept);
+
+        let notice = Self::notice(&window);
+        let sender = notice.sender();
+        Watcher::start(Arc::clone(&config), Arc::clone(&status), sender);
+
+        let config_clone: Arc<std::sync::Mutex<crate::config::Config>> = Arc::clone(&config);
+
+        let handler =
+            nwg::full_bind_event_handler(&window.handle, move |evt, _data, handle| match evt {
+                E::OnWindowClose => nwg::stop_thread_dispatch(),
+
+                E::OnNotice => {
+                    let status = status.lock().unwrap().clone();
+
+                    let connection = if status.connected {
+                        "Connected"
+                    } else {
+                        "Disconnected"
+                    };
+                    connection_label.set_text(connection);
+
+                    let phase = status.phase.as_deref().unwrap_or("-");
+                    phase_label.set_text(&format!("Phase: {phase}"));
                 }
+
+                E::OnButtonClick => {
+                    if handle == checkbox {
+                        config.lock().unwrap().auto_accept =
+                            checkbox.check_state() == CheckBoxState::Checked;
+                    }
+                }
+
+                _ => {}
             });
-        });
-    }
 
-    fn connection_status(&mut self, ui: &mut egui::Ui) {
-        let status = self.status.lock().unwrap().clone();
-
-        if status.connected {
-            ui.colored_label(egui::Color32::GRAY, "Connected");
-        } else {
-            ui.colored_label(egui::Color32::GRAY, "Not Connected");
-        }
-
-        let phase = status.phase.as_deref().unwrap_or("-");
-        ui.label(format!("Phase: {phase}"));
-    }
-
-    fn on_toggle(&mut self) {
-        self.auto_accept
-            .store(self.config.auto_accept, Ordering::Relaxed);
-
-        if let Err(e) = self.config.save() {
+        nwg::dispatch_thread_events();
+        nwg::unbind_event_handler(&handler);
+        Font::remove_memory_font(mem_font);
+        
+        if let Err(e) = config_clone.lock().unwrap().save() {
             eprintln!("failed to save config: {e}");
         }
+    }
+
+    fn set_font(size: u32, name: &str) {
+        let mut font: nwg::Font = nwg::Font::default();
+        Font::builder()
+            .family(name)
+            .size(size)
+            .build(&mut font)
+            .unwrap();
+        Font::set_global_default(Some(font));
+    }
+
+    fn window() -> Window {
+        let mut window = Window::default();
+        Window::builder()
+            .size((200, 120))
+            .title("auto accepter")
+            .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE)
+            .build(&mut window)
+            .unwrap();
+        window
+    }
+
+    fn connection_label(window: &Window) -> Label {
+        let mut label = Label::default();
+        Label::builder()
+            .text("Disconnected")
+            .position((12, 12))
+            .size((120, 20))
+            .parent(window)
+            .build(&mut label)
+            .unwrap();
+        label
+    }
+
+    fn phase_label(window: &Window) -> Label {
+        let mut label = Label::default();
+        Label::builder()
+            .text("Phase: -")
+            .position((12, 36))
+            .size((120, 20))
+            .parent(window)
+            .build(&mut label)
+            .unwrap();
+        label
+    }
+
+    fn checkbox(window: &Window, toggle: bool) -> CheckBox {
+        let mut checkbox = CheckBox::default();
+        CheckBox::builder()
+            .text("Enabled")
+            .position((12, 60))
+            .check_state(if toggle {
+                CheckBoxState::Checked
+            } else {
+                CheckBoxState::Unchecked
+            })
+            .parent(window)
+            .build(&mut checkbox)
+            .unwrap();
+        checkbox
+    }
+
+    fn notice(window: &Window) -> Notice {
+        let mut notice = Notice::default();
+        Notice::builder().parent(window).build(&mut notice).unwrap();
+        notice
     }
 }

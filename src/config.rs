@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,11 +11,14 @@ fn config_path() -> PathBuf {
         .and_then(|exe| exe.parent().map(|dir| dir.join(CONFIG_FILE)))
         .unwrap_or_else(|| PathBuf::from(CONFIG_FILE))
 }
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
     pub auto_accept: bool,
 }
+
+pub type SharedConfig = Arc<Mutex<Config>>;
 
 impl Config {
     pub fn load() -> Self {
